@@ -1,0 +1,3 @@
+C:/Users/LKater/Documents/Code/EternalFolderCop/build/CMakeFiles/EternalFolderCop.dir
+C:/Users/LKater/Documents/Code/EternalFolderCop/build/CMakeFiles/ALL_BUILD.dir
+C:/Users/LKater/Documents/Code/EternalFolderCop/build/CMakeFiles/ZERO_CHECK.dir
