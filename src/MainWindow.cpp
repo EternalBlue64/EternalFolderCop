@@ -206,8 +206,7 @@ void MainWindow::CreateControls() {
     addButton_ = create(0, L"BUTTON", L"+ Hinzufügen", BS_OWNERDRAW | WS_TABSTOP, ID_ADD);
     globalState_ = create(0, L"STATIC", L"Globale Windows-Policy: …", SS_LEFT, 0);
     globalSwitch_ = create(0, L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, ID_GLOBAL_SWITCH);
-    failedAuditCheck_ = create(0, L"BUTTON", L"Auch fehlgeschlagene Zugriffe", BS_AUTOCHECKBOX | WS_TABSTOP, ID_FAILED_CHECK);
-    ::SendMessageW(failedAuditCheck_, BM_SETCHECK, BST_UNCHECKED, 0);
+    failedAuditCheck_ = create(0, L"BUTTON", L"Auch fehlgeschlagene Zugriffe", BS_OWNERDRAW | WS_TABSTOP, ID_FAILED_CHECK);
     rangeCombo_ = create(WS_EX_CLIENTEDGE, WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_RANGE);
     const wchar_t* ranges[] = { L"Nur ab jetzt", L"Letzte Stunde", L"Letzte 24 Stunden", L"Letzte 7 Tage", L"Gesamtes Security-Log" };
     for (const wchar_t* r : ranges) ::SendMessageW(rangeCombo_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(r));
@@ -228,8 +227,7 @@ void MainWindow::CreateControls() {
     accessReadButton_ = create(0, L"BUTTON", L"Nur Lesen", BS_OWNERDRAW | WS_TABSTOP, ID_ACCESS_READ);
     searchEdit_ = create(WS_EX_CLIENTEDGE, L"EDIT", L"", ES_AUTOHSCROLL | ES_LEFT | WS_TABSTOP, ID_SEARCH);
     ::SendMessageW(searchEdit_, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Benutzer, Prozess oder Datei"));
-    hideOwnCheck_ = create(0, L"BUTTON", L"Eigenen Prozess ausblenden", BS_AUTOCHECKBOX | WS_TABSTOP, ID_HIDE_OWN);
-    ::SendMessageW(hideOwnCheck_, BM_SETCHECK, BST_CHECKED, 0);
+    hideOwnCheck_ = create(0, L"BUTTON", L"Eigenen Prozess ausblenden", BS_OWNERDRAW | WS_TABSTOP, ID_HIDE_OWN);
     exportButton_ = create(0, L"BUTTON", L"CSV exportieren…", BS_OWNERDRAW | WS_TABSTOP, ID_EXPORT);
     listView_ = create(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"", LVS_REPORT | LVS_OWNERDATA | LVS_SHOWSELALWAYS | WS_TABSTOP, ID_LISTVIEW);
     ListView_SetExtendedListViewStyle(listView_, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_GRIDLINES | LVS_EX_HEADERDRAGDROP);
@@ -298,18 +296,29 @@ void MainWindow::LayoutControls(int width, int height) {
     ::MoveWindow(removeButton_, contentX + contentW - 130, bodyTop + 1, 130, 32, TRUE);
 
     int filterY = bodyTop + 62;
+    const bool wrapFilterControls = contentW < 1200;
+    const int filterSecondRowY = filterY + 40;
     ::MoveWindow(viewUsersButton_, contentX, filterY, 125, 32, TRUE);
     ::MoveWindow(viewFilesButton_, contentX + 127, filterY, 160, 32, TRUE);
     ::MoveWindow(accessAllButton_, contentX + 300, filterY, 68, 32, TRUE);
     ::MoveWindow(accessWriteButton_, contentX + 370, filterY, 105, 32, TRUE);
     ::MoveWindow(accessReadButton_, contentX + 477, filterY, 100, 32, TRUE);
-    int searchW = (contentW > 820) ? 250 : 180;
-    int searchX = contentX + contentW - searchW - 230;
-    ::MoveWindow(searchEdit_, searchX, filterY, searchW, 32, TRUE);
-    ::MoveWindow(hideOwnCheck_, searchX + searchW + 8, filterY + 2, 175, 28, TRUE);
-    ::MoveWindow(exportButton_, contentX + contentW - 90, filterY, 90, 32, TRUE);
 
-    int tableY = filterY + 42;
+    // Keep search, checkbox and export in a right-aligned group; move that group
+    // to a second row before it can collide with the view/access segments.
+    const int filterGap = 10;
+    const int ownCheckWidth = 200;
+    const int exportWidth = 138;
+    const int availableSearchWidth = contentW - ownCheckWidth - exportWidth - 2 * filterGap;
+    const int searchWidth = (availableSearchWidth > 250) ? 250 : availableSearchWidth;
+    const int rightGroupWidth = searchWidth + ownCheckWidth + exportWidth + 2 * filterGap;
+    const int rightGroupX = contentX + contentW - rightGroupWidth;
+    const int rightGroupY = wrapFilterControls ? filterSecondRowY : filterY;
+    ::MoveWindow(searchEdit_, rightGroupX, rightGroupY, searchWidth, 32, TRUE);
+    ::MoveWindow(hideOwnCheck_, rightGroupX + searchWidth + filterGap, rightGroupY + 2, ownCheckWidth, 28, TRUE);
+    ::MoveWindow(exportButton_, rightGroupX + searchWidth + filterGap + ownCheckWidth + filterGap, rightGroupY, exportWidth, 32, TRUE);
+
+    int tableY = filterY + (wrapFilterControls ? 80 : 42);
     ::MoveWindow(listView_, contentX, tableY, contentW, bodyBottom - tableY, TRUE);
     ::MoveWindow(emptyText_, contentX + 20, tableY + 80, contentW - 40, 90, TRUE);
     ::MoveWindow(statusText_, margin, height - statusHeight, width - 360, 28, TRUE);
@@ -455,7 +464,8 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         if (id == ID_ADD && code == BN_CLICKED) AddFolderFromPicker();
         else if (id == ID_GLOBAL_SWITCH && code == BN_CLICKED) ToggleGlobalPolicy();
         else if (id == ID_FAILED_CHECK && code == BN_CLICKED) {
-            includeFailedAudit_ = (::SendMessageW(failedAuditCheck_, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            includeFailedAudit_ = !includeFailedAudit_;
+            ::InvalidateRect(failedAuditCheck_, nullptr, TRUE);
             if (globalPolicyActive_ && hasRequiredRights_) {
                 uint32_t err = 0;
                 if (!policyManager_.SetGlobalFileSystemAudit(true, includeFailedAudit_, &err)) ShowError(L"Audit-Policy aktualisieren", err);
@@ -471,7 +481,11 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         else if (id == ID_ACCESS_ALL && code == BN_CLICKED) { accessFilter_ = 0; RefreshTable(); }
         else if (id == ID_ACCESS_WRITE && code == BN_CLICKED) { accessFilter_ = 1; RefreshTable(); }
         else if (id == ID_ACCESS_READ && code == BN_CLICKED) { accessFilter_ = 2; RefreshTable(); }
-        else if (id == ID_HIDE_OWN && code == BN_CLICKED) { hideOwnProcess_ = (::SendMessageW(hideOwnCheck_, BM_GETCHECK, 0, 0) == BST_CHECKED); RefreshTable(); }
+        else if (id == ID_HIDE_OWN && code == BN_CLICKED) {
+            hideOwnProcess_ = !hideOwnProcess_;
+            ::InvalidateRect(hideOwnCheck_, nullptr, TRUE);
+            RefreshTable();
+        }
         else if (id == ID_EXPORT && code == BN_CLICKED) ExportCsv();
         else if (id == ID_FOLDER_LIST && code == LBN_SELCHANGE) SelectFolderByListIndex(static_cast<int>(::SendMessageW(folderList_, LB_GETCURSEL, 0, 0)));
         else if (id == ID_SEARCH && code == EN_CHANGE) { ::KillTimer(hwnd_, TIMER_FILTER); ::SetTimer(hwnd_, TIMER_FILTER, 200, nullptr); }
@@ -537,38 +551,132 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 void MainWindow::DrawOwnerButton(const DRAWITEMSTRUCT* d) {
-    HDC dc = d->hDC; RECT r = d->rcItem;
-    bool down = (d->itemState & ODS_SELECTED) != 0;
-    bool disabled = (d->itemState & ODS_DISABLED) != 0;
-    int id = static_cast<int>(d->CtlID);
-    bool primary = (id == ID_RUN || id == ID_EXPORT);
-    bool isSwitch = (id == ID_GLOBAL_SWITCH || id == ID_FOLDER_SWITCH);
-    bool on = (id == ID_GLOBAL_SWITCH) ? globalPolicyActive_ : (id == ID_FOLDER_SWITCH && SelectedFolder() ? SelectedFolder()->monitoring : false);
-    COLORREF back = primary ? (down ? RGB(58, 130, 205) : C_ACCENT) : (down ? C_PANEL : C_PANEL2);
+    HDC dc = d->hDC;
+    RECT r = d->rcItem;
+    const int id = static_cast<int>(d->CtlID);
+    const bool down = (d->itemState & ODS_SELECTED) != 0;
+    const bool disabled = (d->itemState & ODS_DISABLED) != 0;
+    const bool focused = (d->itemState & ODS_FOCUS) != 0;
+
+    auto drawFocus = [&]() {
+        if (!focused) return;
+        HPEN focusPen = ::CreatePen(PS_SOLID, 2, C_ACCENT);
+        HGDIOBJ oldPen = ::SelectObject(dc, focusPen);
+        HGDIOBJ oldBrush = ::SelectObject(dc, ::GetStockObject(HOLLOW_BRUSH));
+        ::RoundRect(dc, r.left + 2, r.top + 2, r.right - 2, r.bottom - 2, 6, 6);
+        ::SelectObject(dc, oldBrush);
+        ::SelectObject(dc, oldPen);
+        ::DeleteObject(focusPen);
+    };
+
+    // Custom-drawn checkboxes keep their labels readable on dark Windows themes.
+    if (id == ID_FAILED_CHECK || id == ID_HIDE_OWN) {
+        ::FillRect(dc, &r, bgBrush_);
+        const bool checked = (id == ID_FAILED_CHECK) ? includeFailedAudit_ : hideOwnProcess_;
+        const int boxSize = 16;
+        const int boxX = r.left + 3;
+        const int boxY = r.top + ((r.bottom - r.top) - boxSize) / 2;
+        RECT box = { boxX, boxY, boxX + boxSize, boxY + boxSize };
+        HBRUSH boxBrush = ::CreateSolidBrush(checked ? C_ACCENT : C_PANEL2);
+        HPEN boxPen = ::CreatePen(PS_SOLID, 1, disabled ? C_MUTED : (checked ? C_ACCENT : C_LINE));
+        HGDIOBJ oldPen = ::SelectObject(dc, boxPen);
+        HGDIOBJ oldBrush = ::SelectObject(dc, boxBrush);
+        ::RoundRect(dc, box.left, box.top, box.right, box.bottom, 4, 4);
+        if (checked) {
+            HPEN checkPen = ::CreatePen(PS_SOLID, 2, RGB(6, 18, 31));
+            HGDIOBJ oldCheckPen = ::SelectObject(dc, checkPen);
+            ::MoveToEx(dc, box.left + 3, box.top + 8, nullptr);
+            ::LineTo(dc, box.left + 7, box.top + 12);
+            ::LineTo(dc, box.left + 13, box.top + 4);
+            ::SelectObject(dc, oldCheckPen);
+            ::DeleteObject(checkPen);
+        }
+        ::SelectObject(dc, oldBrush);
+        ::SelectObject(dc, oldPen);
+        ::DeleteObject(boxBrush);
+        ::DeleteObject(boxPen);
+
+        wchar_t text[128] = {};
+        ::GetWindowTextW(d->hwndItem, text, 127);
+        RECT label = { box.right + 7, r.top, r.right - 2, r.bottom };
+        ::SetBkMode(dc, TRANSPARENT);
+        ::SetTextColor(dc, disabled ? C_MUTED : C_TEXT);
+        HGDIOBJ oldFont = ::SelectObject(dc, fontNormal_);
+        ::DrawTextW(dc, text, -1, &label, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        ::SelectObject(dc, oldFont);
+        drawFocus();
+        return;
+    }
+
+    // Draw both policy switches as consistent rounded tracks with a centered thumb.
+    if (id == ID_GLOBAL_SWITCH || id == ID_FOLDER_SWITCH) {
+        ::FillRect(dc, &r, bgBrush_);
+        const FolderItem* selectedFolder = (id == ID_FOLDER_SWITCH) ? SelectedFolder() : nullptr;
+        const bool on = (id == ID_GLOBAL_SWITCH) ? globalPolicyActive_ : (selectedFolder && selectedFolder->monitoring);
+        const int trackHeight = (r.bottom - r.top) - 4;
+        RECT track = { r.left + 2, r.top + 2, r.right - 2, r.top + 2 + trackHeight };
+        COLORREF trackColor = disabled ? RGB(50, 52, 58) : (on ? C_ACCENT : RGB(58, 62, 71));
+        HBRUSH trackBrush = ::CreateSolidBrush(trackColor);
+        HPEN trackPen = ::CreatePen(PS_SOLID, 1, on ? C_ACCENT : RGB(77, 82, 92));
+        HGDIOBJ oldPen = ::SelectObject(dc, trackPen);
+        HGDIOBJ oldBrush = ::SelectObject(dc, trackBrush);
+        ::RoundRect(dc, track.left, track.top, track.right, track.bottom, trackHeight, trackHeight);
+        ::SelectObject(dc, oldBrush);
+        ::SelectObject(dc, oldPen);
+        ::DeleteObject(trackBrush);
+        ::DeleteObject(trackPen);
+
+        const int thumbSize = trackHeight - 6;
+        const int thumbY = track.top + (trackHeight - thumbSize) / 2;
+        const int thumbX = on ? track.right - thumbSize - 3 : track.left + 3;
+        HBRUSH thumbBrush = ::CreateSolidBrush(disabled ? RGB(165, 168, 174) : C_TEXT);
+        HPEN thumbPen = ::CreatePen(PS_SOLID, 1, disabled ? RGB(165, 168, 174) : C_TEXT);
+        HGDIOBJ oldThumbPen = ::SelectObject(dc, thumbPen);
+        HGDIOBJ oldThumbBrush = ::SelectObject(dc, thumbBrush);
+        ::Ellipse(dc, thumbX, thumbY, thumbX + thumbSize, thumbY + thumbSize);
+        ::SelectObject(dc, oldThumbBrush);
+        ::SelectObject(dc, oldThumbPen);
+        ::DeleteObject(thumbBrush);
+        ::DeleteObject(thumbPen);
+        drawFocus();
+        return;
+    }
+
+    const bool primary = (id == ID_RUN || id == ID_EXPORT);
+    const bool selectedSegment =
+        ((id == ID_VIEW_USERS) && userView_) ||
+        ((id == ID_VIEW_FILES) && !userView_) ||
+        ((id == ID_ACCESS_ALL) && accessFilter_ == 0) ||
+        ((id == ID_ACCESS_WRITE) && accessFilter_ == 1) ||
+        ((id == ID_ACCESS_READ) && accessFilter_ == 2);
+    COLORREF back = primary ? (down ? RGB(58, 130, 205) : C_ACCENT)
+                            : (selectedSegment ? RGB(54, 59, 68) : (down ? C_PANEL : C_PANEL2));
     if (id == ID_REMOVE) back = C_BG;
     if (disabled) back = C_PANEL;
-    HBRUSH b = ::CreateSolidBrush(back); ::FillRect(dc, &r, b); ::DeleteObject(b);
-    HPEN pen = ::CreatePen(PS_SOLID, 1, isSwitch && on ? C_ACCENT : C_LINE); HGDIOBJ oldPen = ::SelectObject(dc, pen);
+    HBRUSH brush = ::CreateSolidBrush(back);
+    ::FillRect(dc, &r, brush);
+    ::DeleteObject(brush);
+    HPEN pen = ::CreatePen(PS_SOLID, 1, selectedSegment ? C_ACCENT : C_LINE);
+    HGDIOBJ oldPen = ::SelectObject(dc, pen);
     HGDIOBJ oldBrush = ::SelectObject(dc, ::GetStockObject(HOLLOW_BRUSH));
-    ::RoundRect(dc, r.left, r.top, r.right, r.bottom, isSwitch ? (r.bottom-r.top) : 7, isSwitch ? (r.bottom-r.top) : 7);
-    ::SelectObject(dc, oldBrush); ::SelectObject(dc, oldPen); ::DeleteObject(pen);
-    if (isSwitch) {
-        RECT track = r; track.left += 2; track.right -= 2; track.top += 2; track.bottom -= 2;
-        HBRUSH tb = ::CreateSolidBrush(on ? C_ACCENT : RGB(58, 62, 71)); ::FillRect(dc, &track, tb); ::DeleteObject(tb);
-        int y = (r.top + r.bottom) / 2; int x = on ? r.right - 16 : r.left + 16;
-        HBRUSH kb = ::CreateSolidBrush(C_TEXT); HGDIOBJ ob = ::SelectObject(dc, kb); ::Ellipse(dc, x-10, y-10, x+10, y+10); ::SelectObject(dc, ob); ::DeleteObject(kb);
-    } else {
-        wchar_t text[256] = {}; ::GetWindowTextW(d->hwndItem, text, 255);
-        ::SetBkMode(dc, TRANSPARENT);
-        COLORREF tc = primary ? RGB(6,18,31) : C_TEXT;
-        if (id == ID_REMOVE) tc = C_ERR;
-        if (disabled) tc = C_MUTED;
-        ::SetTextColor(dc, tc);
-        HFONT f = primary ? fontBold_ : fontNormal_; HGDIOBJ old = ::SelectObject(dc, f);
-        ::DrawTextW(dc, text, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-        ::SelectObject(dc, old);
-    }
-    if (d->itemState & ODS_FOCUS) { HPEN fp = ::CreatePen(PS_SOLID, 2, C_ACCENT); HGDIOBJ op = ::SelectObject(dc, fp); HGDIOBJ ob = ::SelectObject(dc, ::GetStockObject(HOLLOW_BRUSH)); ::Rectangle(dc, r.left+2, r.top+2, r.right-2, r.bottom-2); ::SelectObject(dc, ob); ::SelectObject(dc, op); ::DeleteObject(fp); }
+    ::RoundRect(dc, r.left, r.top, r.right, r.bottom, 7, 7);
+    ::SelectObject(dc, oldBrush);
+    ::SelectObject(dc, oldPen);
+    ::DeleteObject(pen);
+
+    wchar_t text[256] = {};
+    ::GetWindowTextW(d->hwndItem, text, 255);
+    ::SetBkMode(dc, TRANSPARENT);
+    COLORREF textColor = primary ? RGB(6, 18, 31) : C_TEXT;
+    if (id == ID_REMOVE) textColor = C_ERR;
+    if (disabled) textColor = C_MUTED;
+    ::SetTextColor(dc, textColor);
+    HGDIOBJ oldFont = ::SelectObject(dc, primary ? fontBold_ : fontNormal_);
+    RECT label = r;
+    if (id == ID_EXPORT) { label.left += 4; label.right -= 4; }
+    ::DrawTextW(dc, text, -1, &label, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    ::SelectObject(dc, oldFont);
+    drawFocus();
 }
 
 void MainWindow::RefreshPolicyState(bool detectGpo) {
@@ -576,7 +684,8 @@ void MainWindow::RefreshPolicyState(bool detectGpo) {
         globalPolicyActive_ = false; globalPolicyFailureActive_ = false;
         ::SetWindowTextW(globalState_, L"Globale Windows-Policy: Gesperrt – keine Rechte");
         ::EnableWindow(globalSwitch_, FALSE); ::EnableWindow(rangeCombo_, FALSE); ::EnableWindow(runButton_, FALSE);
-        ::InvalidateRect(globalSwitch_, nullptr, TRUE); return;
+        ::EnableWindow(failedAuditCheck_, FALSE);
+        ::InvalidateRect(globalSwitch_, nullptr, TRUE); ::InvalidateRect(failedAuditCheck_, nullptr, TRUE); return;
     }
     GlobalPolicyState s = policyManager_.QueryLiveState(detectGpo);
     if (!s.querySucceeded) {
@@ -586,7 +695,8 @@ void MainWindow::RefreshPolicyState(bool detectGpo) {
     }
     globalPolicyActive_ = s.auditSuccessEnabled || s.auditFailureEnabled;
     globalPolicyFailureActive_ = s.auditFailureEnabled;
-    ::SendMessageW(failedAuditCheck_, BM_SETCHECK, globalPolicyFailureActive_ ? BST_CHECKED : BST_UNCHECKED, 0);
+    includeFailedAudit_ = globalPolicyFailureActive_;
+    ::InvalidateRect(failedAuditCheck_, nullptr, TRUE);
     gpoChanged_ = s.overwrittenByGpo;
     gpoChangedAt_ = s.gpoChangedTimeHHMM;
     wchar_t text[256] = {};
@@ -595,6 +705,7 @@ void MainWindow::RefreshPolicyState(bool detectGpo) {
     else std::swprintf(text, 256, L"Globale Windows-Policy: Aus");
     ::SetWindowTextW(globalState_, text);
     ::EnableWindow(globalSwitch_, TRUE);
+    ::EnableWindow(failedAuditCheck_, TRUE);
     ::EnableWindow(rangeCombo_, TRUE); ::EnableWindow(runButton_, TRUE);
     ::InvalidateRect(globalSwitch_, nullptr, TRUE);
     RefreshFolderList();
