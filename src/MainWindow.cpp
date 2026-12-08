@@ -472,7 +472,14 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 else RefreshPolicyState(false);
             }
         }
-        else if (id == ID_RANGE && code == CBN_SELCHANGE) { /* Auswahl wirkt erst beim expliziten Start der Auswertung. */ }
+        else if (id == ID_RANGE && code == CBN_SELCHANGE) {
+            if (evaluationRunning_) {
+                eventCollector_.Stop();
+                evaluationRunning_ = false;
+                collectorState_ = CollectorState::Stopped;
+                StartOrStopEvaluation();
+            }
+        }
         else if (id == ID_RUN && code == BN_CLICKED) StartOrStopEvaluation();
         else if (id == ID_FOLDER_SWITCH && code == BN_CLICKED) ToggleFolderSacl();
         else if (id == ID_REMOVE && code == BN_CLICKED) RemoveSelectedFolder();
@@ -505,6 +512,9 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         collectorState_ = static_cast<CollectorState>(wParam);
         collectorError_ = static_cast<uint32_t>(lParam);
         eventLogUnavailable_ = collectorState_ == CollectorState::TemporarilyUnavailable || collectorState_ == CollectorState::Failed;
+        if (collectorState_ == CollectorState::Failed) evaluationRunning_ = false;
+        ::SetWindowTextW(runButton_, evaluationRunning_ ? L"Auswertung stoppen" : L"Auswertung starten");
+        ::InvalidateRect(runButton_, nullptr, TRUE);
         RefreshStatusBar(); RefreshTable(); return 0;
     case WM_APP_SACL_DONE: {
         SaclTask* task = reinterpret_cast<SaclTask*>(lParam);
@@ -642,7 +652,8 @@ void MainWindow::DrawOwnerButton(const DRAWITEMSTRUCT* d) {
         return;
     }
 
-    const bool primary = (id == ID_RUN || id == ID_EXPORT);
+    const bool isRunActive = (id == ID_RUN) && evaluationRunning_;
+    const bool primary = ((id == ID_RUN && !isRunActive) || id == ID_EXPORT);
     const bool selectedSegment =
         ((id == ID_VIEW_USERS) && userView_) ||
         ((id == ID_VIEW_FILES) && !userView_) ||
@@ -651,12 +662,14 @@ void MainWindow::DrawOwnerButton(const DRAWITEMSTRUCT* d) {
         ((id == ID_ACCESS_READ) && accessFilter_ == 2);
     COLORREF back = primary ? (down ? RGB(58, 130, 205) : C_ACCENT)
                             : (selectedSegment ? RGB(54, 59, 68) : (down ? C_PANEL : C_PANEL2));
+    if (isRunActive) back = down ? RGB(34, 62, 50) : RGB(28, 50, 41);
     if (id == ID_REMOVE) back = C_BG;
     if (disabled) back = C_PANEL;
     HBRUSH brush = ::CreateSolidBrush(back);
     ::FillRect(dc, &r, brush);
     ::DeleteObject(brush);
-    HPEN pen = ::CreatePen(PS_SOLID, 1, selectedSegment ? C_ACCENT : C_LINE);
+    COLORREF borderCol = selectedSegment ? C_ACCENT : (isRunActive ? C_OK : C_LINE);
+    HPEN pen = ::CreatePen(PS_SOLID, 1, borderCol);
     HGDIOBJ oldPen = ::SelectObject(dc, pen);
     HGDIOBJ oldBrush = ::SelectObject(dc, ::GetStockObject(HOLLOW_BRUSH));
     ::RoundRect(dc, r.left, r.top, r.right, r.bottom, 7, 7);
@@ -668,11 +681,39 @@ void MainWindow::DrawOwnerButton(const DRAWITEMSTRUCT* d) {
     ::GetWindowTextW(d->hwndItem, text, 255);
     ::SetBkMode(dc, TRANSPARENT);
     COLORREF textColor = primary ? RGB(6, 18, 31) : C_TEXT;
+    if (isRunActive) textColor = C_TEXT;
     if (id == ID_REMOVE) textColor = C_ERR;
     if (disabled) textColor = C_MUTED;
     ::SetTextColor(dc, textColor);
-    HGDIOBJ oldFont = ::SelectObject(dc, primary ? fontBold_ : fontNormal_);
+    HGDIOBJ oldFont = ::SelectObject(dc, (primary || isRunActive) ? fontBold_ : fontNormal_);
     RECT label = r;
+    if (id == ID_RUN && !disabled) {
+        const int indicatorSize = 9;
+        const int indicatorX = r.left + 14;
+        const int indicatorY = r.top + (r.bottom - r.top - indicatorSize) / 2;
+        COLORREF indCol = isRunActive
+            ? (collectorState_ == CollectorState::ReadingHistory ? C_WARN : C_OK)
+            : RGB(6, 18, 31);
+        HBRUSH indBrush = ::CreateSolidBrush(indCol);
+        HPEN indPen = ::CreatePen(PS_SOLID, 1, indCol);
+        HGDIOBJ oldIndBrush = ::SelectObject(dc, indBrush);
+        HGDIOBJ oldIndPen = ::SelectObject(dc, indPen);
+        if (isRunActive) {
+            ::Ellipse(dc, indicatorX, indicatorY, indicatorX + indicatorSize, indicatorY + indicatorSize);
+        } else {
+            POINT tri[3] = {
+                { indicatorX + 1, indicatorY },
+                { indicatorX + 1, indicatorY + indicatorSize },
+                { indicatorX + indicatorSize, indicatorY + indicatorSize / 2 }
+            };
+            ::Polygon(dc, tri, 3);
+        }
+        ::SelectObject(dc, oldIndPen);
+        ::SelectObject(dc, oldIndBrush);
+        ::DeleteObject(indPen);
+        ::DeleteObject(indBrush);
+        label.left += 22;
+    }
     if (id == ID_EXPORT) { label.left += 4; label.right -= 4; }
     ::DrawTextW(dc, text, -1, &label, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     ::SelectObject(dc, oldFont);
@@ -746,6 +787,10 @@ void MainWindow::RefreshFolderList() {
 }
 
 void MainWindow::RefreshAll(bool rebuildTable) {
+    if (runButton_) {
+        ::SetWindowTextW(runButton_, evaluationRunning_ ? L"Auswertung stoppen" : L"Auswertung starten");
+        ::InvalidateRect(runButton_, nullptr, TRUE);
+    }
     RefreshFolderList(); RefreshSelectedFolderStatus();
     if (rebuildTable) RefreshTable();
     RefreshStatusBar();
@@ -989,6 +1034,8 @@ void MainWindow::StartOrStopEvaluation() {
     if (!hasRequiredRights_) return;
     if (evaluationRunning_) {
         eventCollector_.Stop(); evaluationRunning_ = false; collectorState_ = CollectorState::Stopped;
+        ::SetWindowTextW(runButton_, L"Auswertung starten");
+        ::InvalidateRect(runButton_, nullptr, TRUE);
         ShowToast(L"Auswertung gestoppt. Schalter bleiben unverändert."); RefreshAll(true); return;
     }
     int selected = static_cast<int>(::SendMessageW(rangeCombo_, CB_GETCURSEL, 0, 0));
@@ -1005,9 +1052,14 @@ void MainWindow::StartOrStopEvaluation() {
     uint32_t err = 0;
     if (!eventCollector_.Start(range, &MainWindow::EventSinkProc, this,
                                &MainWindow::CollectorStatusProc, this, &err)) {
-        ShowError(L"Security-Eventlog öffnen", err); eventLogUnavailable_ = true; collectorError_ = err; return;
+        evaluationRunning_ = false;
+        ::SetWindowTextW(runButton_, L"Auswertung starten");
+        ::InvalidateRect(runButton_, nullptr, TRUE);
+        ShowError(L"Security-Eventlog öffnen", err); eventLogUnavailable_ = true; collectorError_ = err; RefreshStatusBar(); return;
     }
     evaluationRunning_ = true;
+    ::SetWindowTextW(runButton_, L"Auswertung stoppen");
+    ::InvalidateRect(runButton_, nullptr, TRUE);
     // Initial SMB handle snapshot; NetFileEnum does not expose client IPs or client process names.
     std::vector<OpenSmbHandleInfo> open;
     for (const auto& f : folders_) {
