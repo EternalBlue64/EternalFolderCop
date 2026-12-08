@@ -71,6 +71,28 @@ std::wstring Trimmed(const std::wstring& s) {
 
 void SetCtlFont(HWND hwnd, HFONT font) { if (hwnd && font) ::SendMessageW(hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE); }
 
+void SetStaticTextIfChanged(HWND hwnd, const wchar_t* newText) {
+    if (!hwnd) return;
+    const wchar_t* safeText = newText ? newText : L"";
+    int len = ::GetWindowTextLengthW(hwnd);
+    std::wstring current;
+    if (len > 0) {
+        std::vector<wchar_t> buf(static_cast<size_t>(len) + 1, 0);
+        ::GetWindowTextW(hwnd, buf.data(), len + 1);
+        current.assign(buf.data());
+    }
+    if (current == safeText) return;
+    ::SetWindowTextW(hwnd, safeText);
+    ::InvalidateRect(hwnd, nullptr, TRUE);
+    HWND parent = ::GetParent(hwnd);
+    if (parent) {
+        RECT rc = {};
+        ::GetWindowRect(hwnd, &rc);
+        ::MapWindowPoints(HWND_DESKTOP, parent, reinterpret_cast<LPPOINT>(&rc), 2);
+        ::InvalidateRect(parent, &rc, TRUE);
+    }
+}
+
 std::wstring BrowseForFolder(HWND owner) {
     BROWSEINFOW bi = {};
     bi.hwndOwner = owner;
@@ -156,6 +178,10 @@ bool MainWindow::Initialize(HINSTANCE instance, int showCommand) {
     if (!hwnd_) return false;
     EnableDarkTitleBarSafe(hwnd_);
     CreateControls();
+    RECT rcClient = {};
+    if (::GetClientRect(hwnd_, &rcClient) && rcClient.right > 0 && rcClient.bottom > 0) {
+        LayoutControls(rcClient.right, rcClient.bottom);
+    }
     LoadFolderList();
     RefreshPolicyState(false);
     RefreshAll(true);
@@ -163,7 +189,7 @@ bool MainWindow::Initialize(HINSTANCE instance, int showCommand) {
     ::SetTimer(hwnd_, TIMER_POLICY, 60000, nullptr);
     ::SetTimer(hwnd_, TIMER_TOAST, 250, nullptr);
     ::ShowWindow(hwnd_, showCommand);
-    ::UpdateWindow(hwnd_);
+    ::RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW);
 
     if (!hasRequiredRights_) {
         ::MessageBoxW(hwnd_,
@@ -197,14 +223,14 @@ LRESULT CALLBACK MainWindow::WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 
 void MainWindow::CreateControls() {
     auto create = [&](DWORD ex, LPCWSTR cls, LPCWSTR text, DWORD style, int id) -> HWND {
-        HWND h = ::CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | style,
+        HWND h = ::CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | style,
                                     0, 0, 10, 10, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance_, nullptr);
         SetCtlFont(h, fontNormal_);
         return h;
     };
     folderList_ = create(WS_EX_CLIENTEDGE, L"LISTBOX", L"", LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP, ID_FOLDER_LIST);
     addButton_ = create(0, L"BUTTON", L"+ Hinzufügen", BS_OWNERDRAW | WS_TABSTOP, ID_ADD);
-    globalState_ = create(0, L"STATIC", L"Globale Windows-Policy: …", SS_LEFT, 0);
+    globalState_ = create(0, L"STATIC", L"Globale Windows-Policy: …", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 0);
     globalSwitch_ = create(0, L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, ID_GLOBAL_SWITCH);
     failedAuditCheck_ = create(0, L"BUTTON", L"Auch fehlgeschlagene Zugriffe", BS_OWNERDRAW | WS_TABSTOP, ID_FAILED_CHECK);
     rangeCombo_ = create(WS_EX_CLIENTEDGE, WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, ID_RANGE);
@@ -213,11 +239,11 @@ void MainWindow::CreateControls() {
     ::SendMessageW(rangeCombo_, CB_SETCURSEL, 2, 0);
     runButton_ = create(0, L"BUTTON", L"Auswertung starten", BS_OWNERDRAW | WS_TABSTOP, ID_RUN);
 
-    folderName_ = create(0, L"STATIC", L"Noch kein Ordner angelegt", SS_LEFT, 0);
+    folderName_ = create(0, L"STATIC", L"Noch kein Ordner angelegt", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 0);
     SetCtlFont(folderName_, fontBold_);
-    folderPath_ = create(0, L"STATIC", L"Fügen Sie links einen Ordner hinzu. Danach können Sie dessen Überwachung einschalten.", SS_LEFT, 0);
+    folderPath_ = create(0, L"STATIC", L"Fügen Sie links einen Ordner hinzu. Danach können Sie dessen Überwachung einschalten.", SS_LEFT | SS_NOPREFIX | SS_PATHELLIPSIS, 0);
     SetCtlFont(folderPath_, fontMono_);
-    folderState_ = create(0, L"STATIC", L"", SS_LEFT, 0);
+    folderState_ = create(0, L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 0);
     folderSwitch_ = create(0, L"BUTTON", L"", BS_OWNERDRAW | WS_TABSTOP, ID_FOLDER_SWITCH);
     removeButton_ = create(0, L"BUTTON", L"Aus Liste entfernen", BS_OWNERDRAW | WS_TABSTOP, ID_REMOVE);
     viewUsersButton_ = create(0, L"BUTTON", L"Nach Benutzer", BS_OWNERDRAW | WS_TABSTOP, ID_VIEW_USERS);
@@ -235,10 +261,10 @@ void MainWindow::CreateControls() {
     ListView_SetTextBkColor(listView_, C_PANEL);
     ListView_SetTextColor(listView_, C_TEXT);
     ::SetWindowTheme(listView_, L"Explorer", nullptr);
-    emptyText_ = create(0, L"STATIC", L"Keine Daten für diesen Ordner", SS_CENTER, ID_EMPTY);
-    statusText_ = create(0, L"STATIC", L"", SS_LEFT, 0);
-    statusState_ = create(0, L"STATIC", L"Auswertung gestoppt", SS_RIGHT, 0);
-    toastText_ = create(0, L"STATIC", L"", SS_CENTER, 0);
+    emptyText_ = create(0, L"STATIC", L"Keine Daten für diesen Ordner", SS_CENTER | SS_NOPREFIX, ID_EMPTY);
+    statusText_ = create(0, L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 0);
+    statusState_ = create(0, L"STATIC", L"Auswertung gestoppt", SS_RIGHT | SS_NOPREFIX | SS_ENDELLIPSIS, 0);
+    toastText_ = create(0, L"STATIC", L"", SS_CENTER | SS_NOPREFIX, 0);
     SetCtlFont(statusText_, fontSmall_);
     SetCtlFont(statusState_, fontSmall_);
     SetCtlFont(toastText_, fontSmall_);
@@ -269,15 +295,20 @@ void MainWindow::PopulateColumns() {
 }
 
 void MainWindow::LayoutControls(int width, int height) {
-    if (!hwnd_) return;
+    if (!hwnd_ || width <= 0 || height <= 0) return;
     int margin = 18;
     int top = 14;
-    // header title and global-policy card
-    ::MoveWindow(globalState_, 380, 14, 290, 22, TRUE);
-    ::MoveWindow(globalSwitch_, 675, 16, 50, 28, TRUE);
-    ::MoveWindow(failedAuditCheck_, 380, 40, 260, 22, TRUE);
-    ::MoveWindow(rangeCombo_, width - 410, 20, 170, 260, TRUE);
-    ::MoveWindow(runButton_, width - 230, 18, 210, 38, TRUE);
+    // Header title and global-policy controls: adapt dynamically so text never clips
+    int rangeX = width - 408;
+    int runX = width - 228;
+    int globalLeft = 252;
+    int switchX = (rangeX - 66 > globalLeft + 260) ? (rangeX - 66) : (globalLeft + 260);
+    int globalStateW = (switchX - globalLeft - 8 > 220) ? (switchX - globalLeft - 8) : 220;
+    ::MoveWindow(globalState_, globalLeft, 14, globalStateW, 22, TRUE);
+    ::MoveWindow(globalSwitch_, switchX, 16, 50, 28, TRUE);
+    ::MoveWindow(failedAuditCheck_, globalLeft, 42, 260, 24, TRUE);
+    ::MoveWindow(rangeCombo_, rangeX, 20, 170, 260, TRUE);
+    ::MoveWindow(runButton_, runX, 18, 210, 38, TRUE);
 
     int bodyTop = 90;
     int statusHeight = 38;
@@ -285,18 +316,19 @@ void MainWindow::LayoutControls(int width, int height) {
     int leftW = 270;
     int leftX = margin;
     int contentX = leftX + leftW + 16;
-    int contentW = width - contentX - margin;
-    ::MoveWindow(addButton_, leftX + leftW - 125, bodyTop + 4, 115, 32, TRUE);
+    int contentW = (width - contentX - margin > 400) ? (width - contentX - margin) : 400;
+    ::MoveWindow(addButton_, leftX + leftW - 125, bodyTop + 4, 125, 32, TRUE);
     ::MoveWindow(folderList_, leftX, bodyTop + 44, leftW, bodyBottom - bodyTop - 48, TRUE);
 
-    ::MoveWindow(folderName_, contentX, bodyTop + 2, contentW - 390, 25, TRUE);
-    ::MoveWindow(folderPath_, contentX, bodyTop + 28, contentW - 390, 24, TRUE);
-    ::MoveWindow(folderState_, contentX + contentW - 370, bodyTop + 7, 180, 22, TRUE);
-    ::MoveWindow(folderSwitch_, contentX + contentW - 185, bodyTop + 2, 50, 28, TRUE);
-    ::MoveWindow(removeButton_, contentX + contentW - 130, bodyTop + 1, 130, 32, TRUE);
+    int folderInfoW = (contentW - 400 > 180) ? (contentW - 400) : 180;
+    ::MoveWindow(folderName_, contentX, bodyTop + 2, folderInfoW, 25, TRUE);
+    ::MoveWindow(folderPath_, contentX, bodyTop + 28, folderInfoW, 24, TRUE);
+    ::MoveWindow(folderState_, contentX + contentW - 385, bodyTop + 7, 185, 22, TRUE);
+    ::MoveWindow(folderSwitch_, contentX + contentW - 194, bodyTop + 3, 50, 28, TRUE);
+    ::MoveWindow(removeButton_, contentX + contentW - 136, bodyTop + 1, 136, 32, TRUE);
 
     int filterY = bodyTop + 62;
-    const bool wrapFilterControls = contentW < 1200;
+    const bool wrapFilterControls = contentW < 1030;
     const int filterSecondRowY = filterY + 40;
     ::MoveWindow(viewUsersButton_, contentX, filterY, 125, 32, TRUE);
     ::MoveWindow(viewFilesButton_, contentX + 127, filterY, 160, 32, TRUE);
@@ -304,26 +336,27 @@ void MainWindow::LayoutControls(int width, int height) {
     ::MoveWindow(accessWriteButton_, contentX + 370, filterY, 105, 32, TRUE);
     ::MoveWindow(accessReadButton_, contentX + 477, filterY, 100, 32, TRUE);
 
-    // Keep search, checkbox and export in a right-aligned group; move that group
-    // to a second row before it can collide with the view/access segments.
     const int filterGap = 10;
-    const int ownCheckWidth = 200;
-    const int exportWidth = 138;
-    const int availableSearchWidth = contentW - ownCheckWidth - exportWidth - 2 * filterGap;
-    const int searchWidth = (availableSearchWidth > 250) ? 250 : availableSearchWidth;
+    const int ownCheckWidth = 222;
+    const int exportWidth = 152;
+    const int leftSegmentsW = 587;
+    const int maxRowW = wrapFilterControls ? contentW : (contentW - leftSegmentsW - filterGap);
+    const int availSearch = maxRowW - ownCheckWidth - exportWidth - 2 * filterGap;
+    const int searchWidth = (availSearch > 250) ? 250 : ((availSearch < 160) ? 160 : availSearch);
     const int rightGroupWidth = searchWidth + ownCheckWidth + exportWidth + 2 * filterGap;
-    const int rightGroupX = contentX + contentW - rightGroupWidth;
+    const int rightGroupX = wrapFilterControls ? contentX : (contentX + contentW - rightGroupWidth);
     const int rightGroupY = wrapFilterControls ? filterSecondRowY : filterY;
-    ::MoveWindow(searchEdit_, rightGroupX, rightGroupY, searchWidth, 32, TRUE);
+    ::MoveWindow(searchEdit_, rightGroupX, rightGroupY + 2, searchWidth, 28, TRUE);
     ::MoveWindow(hideOwnCheck_, rightGroupX + searchWidth + filterGap, rightGroupY + 2, ownCheckWidth, 28, TRUE);
     ::MoveWindow(exportButton_, rightGroupX + searchWidth + filterGap + ownCheckWidth + filterGap, rightGroupY, exportWidth, 32, TRUE);
 
     int tableY = filterY + (wrapFilterControls ? 80 : 42);
     ::MoveWindow(listView_, contentX, tableY, contentW, bodyBottom - tableY, TRUE);
     ::MoveWindow(emptyText_, contentX + 20, tableY + 80, contentW - 40, 90, TRUE);
-    ::MoveWindow(statusText_, margin, height - statusHeight, width - 360, 28, TRUE);
-    ::MoveWindow(statusState_, width - 345, height - statusHeight, 325, 28, TRUE);
+    ::MoveWindow(statusText_, margin, height - statusHeight + 6, width - 400, 24, TRUE);
+    ::MoveWindow(statusState_, width - 385, height - statusHeight + 6, 367, 24, TRUE);
     ::MoveWindow(toastText_, width - 430, height - 76, 410, 30, TRUE);
+    ::RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
     (void)top;
 }
 
@@ -332,7 +365,14 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_CREATE:
         return 0;
     case WM_SIZE:
-        LayoutControls(LOWORD(lParam), HIWORD(lParam));
+        if (wParam != SIZE_MINIMIZED) {
+            LayoutControls(LOWORD(lParam), HIWORD(lParam));
+        }
+        return 0;
+    case WM_SYSCOLORCHANGE:
+    case WM_THEMECHANGED:
+    case WM_DISPLAYCHANGE:
+        ::RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
         return 0;
     case WM_GETMINMAXINFO: {
         MINMAXINFO* m = reinterpret_cast<MINMAXINFO*>(lParam);
@@ -345,7 +385,11 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_PAINT: {
         PAINTSTRUCT ps; HDC dc = ::BeginPaint(hwnd_, &ps);
-        RECT r; ::GetClientRect(hwnd_, &r); ::FillRect(dc, &r, bgBrush_);
+        RECT r; ::GetClientRect(hwnd_, &r);
+        ::FillRect(dc, &r, bgBrush_);
+        // Subtle header and status bar panels so everything looks cleanly anchored on Server 2008
+        RECT headerRect = { 0, 0, r.right, 78 };
+        ::FillRect(dc, &headerRect, bgBrush_);
         // Header brand mark
         BITMAPINFO bi = {};
         bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -357,25 +401,45 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         ::SetDIBitsToDevice(dc, 18, 14, efc::kLogoWidth, efc::kLogoHeight, 0, 0, 0, efc::kLogoHeight,
                             efc::kLogoPixelsBGRA, &bi, DIB_RGB_COLORS);
         HGDIOBJ old = ::SelectObject(dc, fontBold_);
-        ::SetBkMode(dc, TRANSPARENT); ::SetTextColor(dc, C_TEXT);
-        RECT tr = { 74, 18, 350, 50 };
+        ::SetBkMode(dc, OPAQUE);
+        ::SetBkColor(dc, C_BG);
+        ::SetTextColor(dc, C_TEXT);
+        RECT tr = { 70, 18, 248, 50 };
         ::DrawTextW(dc, L"Eternal Folder Cop", -1, &tr, DT_SINGLELINE | DT_VCENTER);
+        ::SelectObject(dc, fontSmall_);
+        ::SetTextColor(dc, C_MUTED);
+        RECT leftHdr = { 18, 98, 160, 122 };
+        ::DrawTextW(dc, L"Überwachte Ordner", -1, &leftHdr, DT_SINGLELINE | DT_VCENTER);
         ::SelectObject(dc, old);
-        // Low-contrast divider under header
+        // Low-contrast dividers under header and above status bar
         HPEN pen = ::CreatePen(PS_SOLID, 1, C_LINE); HGDIOBJ oldPen = ::SelectObject(dc, pen);
         ::MoveToEx(dc, 18, 78, nullptr); ::LineTo(dc, r.right - 18, 78);
+        ::MoveToEx(dc, 18, r.bottom - 42, nullptr); ::LineTo(dc, r.right - 18, r.bottom - 42);
         ::SelectObject(dc, oldPen); ::DeleteObject(pen);
         ::EndPaint(hwnd_, &ps);
         return 0;
     }
     case WM_CTLCOLORSTATIC: {
         HDC dc = reinterpret_cast<HDC>(wParam); HWND ctl = reinterpret_cast<HWND>(lParam);
-        ::SetBkMode(dc, TRANSPARENT); ::SetTextColor(dc, C_TEXT);
+        ::SetBkMode(dc, OPAQUE);
+        if (ctl == emptyText_) {
+            ::SetBkColor(dc, C_PANEL);
+            ::SetTextColor(dc, C_MUTED);
+            return reinterpret_cast<LRESULT>(panelBrush_);
+        }
+        if (ctl == toastText_) {
+            ::SetBkColor(dc, C_PANEL2);
+            ::SetTextColor(dc, C_TEXT);
+            return reinterpret_cast<LRESULT>(panel2Brush_);
+        }
+        ::SetBkColor(dc, C_BG);
+        ::SetTextColor(dc, C_TEXT);
         if (ctl == folderPath_ || ctl == statusText_ || ctl == statusState_) ::SetTextColor(dc, C_MUTED);
         if (ctl == folderState_) {
-            ::SetTextColor(dc, globalPolicyActive_ ? C_OK : C_WARN);
+            const FolderItem* f = SelectedFolder();
+            const bool active = f && f->monitoring;
+            ::SetTextColor(dc, !hasRequiredRights_ ? C_MUTED : (active ? (globalPolicyActive_ ? C_OK : C_WARN) : C_MUTED));
         }
-        if (ctl == emptyText_) ::SetTextColor(dc, C_MUTED);
         return reinterpret_cast<LRESULT>(bgBrush_);
     }
     case WM_CTLCOLOREDIT:
@@ -483,11 +547,31 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         else if (id == ID_RUN && code == BN_CLICKED) StartOrStopEvaluation();
         else if (id == ID_FOLDER_SWITCH && code == BN_CLICKED) ToggleFolderSacl();
         else if (id == ID_REMOVE && code == BN_CLICKED) RemoveSelectedFolder();
-        else if (id == ID_VIEW_USERS && code == BN_CLICKED) { userView_ = true; sortColumn_ = 5; sortDescending_ = true; PopulateColumns(); RefreshTable(); }
-        else if (id == ID_VIEW_FILES && code == BN_CLICKED) { userView_ = false; sortColumn_ = 4; sortDescending_ = true; PopulateColumns(); RefreshTable(); }
-        else if (id == ID_ACCESS_ALL && code == BN_CLICKED) { accessFilter_ = 0; RefreshTable(); }
-        else if (id == ID_ACCESS_WRITE && code == BN_CLICKED) { accessFilter_ = 1; RefreshTable(); }
-        else if (id == ID_ACCESS_READ && code == BN_CLICKED) { accessFilter_ = 2; RefreshTable(); }
+        else if (id == ID_VIEW_USERS && code == BN_CLICKED) {
+            userView_ = true; sortColumn_ = 5; sortDescending_ = true; PopulateColumns();
+            ::InvalidateRect(viewUsersButton_, nullptr, TRUE); ::InvalidateRect(viewFilesButton_, nullptr, TRUE);
+            RefreshTable();
+        }
+        else if (id == ID_VIEW_FILES && code == BN_CLICKED) {
+            userView_ = false; sortColumn_ = 4; sortDescending_ = true; PopulateColumns();
+            ::InvalidateRect(viewUsersButton_, nullptr, TRUE); ::InvalidateRect(viewFilesButton_, nullptr, TRUE);
+            RefreshTable();
+        }
+        else if (id == ID_ACCESS_ALL && code == BN_CLICKED) {
+            accessFilter_ = 0;
+            ::InvalidateRect(accessAllButton_, nullptr, TRUE); ::InvalidateRect(accessWriteButton_, nullptr, TRUE); ::InvalidateRect(accessReadButton_, nullptr, TRUE);
+            RefreshTable();
+        }
+        else if (id == ID_ACCESS_WRITE && code == BN_CLICKED) {
+            accessFilter_ = 1;
+            ::InvalidateRect(accessAllButton_, nullptr, TRUE); ::InvalidateRect(accessWriteButton_, nullptr, TRUE); ::InvalidateRect(accessReadButton_, nullptr, TRUE);
+            RefreshTable();
+        }
+        else if (id == ID_ACCESS_READ && code == BN_CLICKED) {
+            accessFilter_ = 2;
+            ::InvalidateRect(accessAllButton_, nullptr, TRUE); ::InvalidateRect(accessWriteButton_, nullptr, TRUE); ::InvalidateRect(accessReadButton_, nullptr, TRUE);
+            RefreshTable();
+        }
         else if (id == ID_HIDE_OWN && code == BN_CLICKED) {
             hideOwnProcess_ = !hideOwnProcess_;
             ::InvalidateRect(hideOwnCheck_, nullptr, TRUE);
@@ -665,17 +749,17 @@ void MainWindow::DrawOwnerButton(const DRAWITEMSTRUCT* d) {
     if (isRunActive) back = down ? RGB(34, 62, 50) : RGB(28, 50, 41);
     if (id == ID_REMOVE) back = C_BG;
     if (disabled) back = C_PANEL;
+    ::FillRect(dc, &r, bgBrush_);
     HBRUSH brush = ::CreateSolidBrush(back);
-    ::FillRect(dc, &r, brush);
-    ::DeleteObject(brush);
     COLORREF borderCol = selectedSegment ? C_ACCENT : (isRunActive ? C_OK : C_LINE);
     HPEN pen = ::CreatePen(PS_SOLID, 1, borderCol);
     HGDIOBJ oldPen = ::SelectObject(dc, pen);
-    HGDIOBJ oldBrush = ::SelectObject(dc, ::GetStockObject(HOLLOW_BRUSH));
+    HGDIOBJ oldBrush = ::SelectObject(dc, brush);
     ::RoundRect(dc, r.left, r.top, r.right, r.bottom, 7, 7);
     ::SelectObject(dc, oldBrush);
     ::SelectObject(dc, oldPen);
     ::DeleteObject(pen);
+    ::DeleteObject(brush);
 
     wchar_t text[256] = {};
     ::GetWindowTextW(d->hwndItem, text, 255);
@@ -723,14 +807,14 @@ void MainWindow::DrawOwnerButton(const DRAWITEMSTRUCT* d) {
 void MainWindow::RefreshPolicyState(bool detectGpo) {
     if (!hasRequiredRights_) {
         globalPolicyActive_ = false; globalPolicyFailureActive_ = false;
-        ::SetWindowTextW(globalState_, L"Globale Windows-Policy: Gesperrt – keine Rechte");
+        SetStaticTextIfChanged(globalState_, L"Globale Windows-Policy: Gesperrt – keine Rechte");
         ::EnableWindow(globalSwitch_, FALSE); ::EnableWindow(rangeCombo_, FALSE); ::EnableWindow(runButton_, FALSE);
         ::EnableWindow(failedAuditCheck_, FALSE);
         ::InvalidateRect(globalSwitch_, nullptr, TRUE); ::InvalidateRect(failedAuditCheck_, nullptr, TRUE); return;
     }
     GlobalPolicyState s = policyManager_.QueryLiveState(detectGpo);
     if (!s.querySucceeded) {
-        ::SetWindowTextW(globalState_, L"Globale Windows-Policy: Status nicht verfügbar");
+        SetStaticTextIfChanged(globalState_, L"Globale Windows-Policy: Status nicht verfügbar");
         ::EnableWindow(globalSwitch_, FALSE);
         return;
     }
@@ -744,7 +828,7 @@ void MainWindow::RefreshPolicyState(bool detectGpo) {
     if (gpoChanged_) std::swprintf(text, 256, L"Globale Windows-Policy: Aus – durch GPO um %ls Uhr geändert", gpoChangedAt_.c_str());
     else if (globalPolicyActive_) std::swprintf(text, 256, L"Globale Windows-Policy: Aktiv · ganzer Server%s", globalPolicyFailureActive_ ? L" · Erfolg & Fehler" : L"");
     else std::swprintf(text, 256, L"Globale Windows-Policy: Aus");
-    ::SetWindowTextW(globalState_, text);
+    SetStaticTextIfChanged(globalState_, text);
     ::EnableWindow(globalSwitch_, TRUE);
     ::EnableWindow(failedAuditCheck_, TRUE);
     ::EnableWindow(rangeCombo_, TRUE); ::EnableWindow(runButton_, TRUE);
@@ -757,17 +841,17 @@ void MainWindow::RefreshSelectedFolderStatus() {
     FolderItem* f = SelectedFolder();
     bool enabled = f && f->monitoring;
     if (!f) {
-        ::SetWindowTextW(folderName_, L"Noch kein Ordner angelegt");
-        ::SetWindowTextW(folderPath_, L"Fügen Sie links einen Ordner hinzu. Danach können Sie dessen Überwachung einschalten.");
-        ::SetWindowTextW(folderState_, L"");
+        SetStaticTextIfChanged(folderName_, L"Noch kein Ordner angelegt");
+        SetStaticTextIfChanged(folderPath_, L"Fügen Sie links einen Ordner hinzu. Danach können Sie dessen Überwachung einschalten.");
+        SetStaticTextIfChanged(folderState_, L"");
         ::EnableWindow(folderSwitch_, FALSE); ::EnableWindow(removeButton_, FALSE);
         return;
     }
     std::wstring name = PathMapper::ExtractFolderDisplayName(f->path);
-    ::SetWindowTextW(folderName_, name.c_str());
-    ::SetWindowTextW(folderPath_, f->path.c_str());
+    SetStaticTextIfChanged(folderName_, name.c_str());
+    SetStaticTextIfChanged(folderPath_, f->path.c_str());
     const wchar_t* st = !hasRequiredRights_ ? L"Gesperrt" : (f->sacl.efcAuditInheritedOnly ? L"Aktiv, vom übergeordneten Ordner geerbt" : (enabled ? (globalPolicyActive_ ? L"Aktiv" : L"Aktiv, aber globale Policy aus") : L"Aus"));
-    ::SetWindowTextW(folderState_, st);
+    SetStaticTextIfChanged(folderState_, st);
     ::EnableWindow(folderSwitch_, hasRequiredRights_ && !busySacl_ && !f->sacl.efcAuditInheritedOnly);
     ::EnableWindow(removeButton_, !busySacl_);
     ::InvalidateRect(folderSwitch_, nullptr, TRUE);
@@ -806,7 +890,7 @@ void MainWindow::RefreshTable() {
         FolderItem* f = SelectedFolder();
         std::wstring hint = f ? GetNoDataHint(*f) : L"Fügen Sie links einen Ordner hinzu. Danach können Sie dessen Überwachung einschalten.";
         std::wstring text = L"Keine Daten für diesen Ordner\r\n" + hint;
-        ::SetWindowTextW(emptyText_, text.c_str());
+        SetStaticTextIfChanged(emptyText_, text.c_str());
     }
     ::InvalidateRect(listView_, nullptr, TRUE);
     RefreshStatusBar();
@@ -876,8 +960,8 @@ void MainWindow::SortDisplayRows() {
 void MainWindow::RefreshStatusBar() {
     FolderItem* f = SelectedFolder();
     if (!hasRequiredRights_) {
-        ::SetWindowTextW(statusText_, L"Keine Auswertung ohne Recht „Überwachungs- und Sicherheitsprotokoll verwalten“.");
-        ::SetWindowTextW(statusState_, L"Gesperrt"); return;
+        SetStaticTextIfChanged(statusText_, L"Keine Auswertung ohne Recht „Überwachungs- und Sicherheitsprotokoll verwalten“.");
+        SetStaticTextIfChanged(statusState_, L"Gesperrt · V1.1"); return;
     }
     FolderCorrelationStats s = f ? correlationEngine_.GetFolderStats(f->id) : FolderCorrelationStats();
     std::wstring left = L"Ausgewertet: " + FormatNumberGerman(s.matchingFolderEvents) + L" Security-Events → " +
@@ -887,14 +971,14 @@ void MainWindow::RefreshStatusBar() {
     if (s.memoryLimitReached) left += L" · Speicherdeckel erreicht; weitere Details zusammengefasst";
     if (s.logWasClearedOrWrapped && !s.logGapWarningTimeHHMM.empty()) left += L" · Security-Log-Lücke erkannt";
     if (evaluationRunning_ && f && f->monitoring && !globalPolicyActive_) left += L" · Ordner aktiv, globale Policy aus";
-    ::SetWindowTextW(statusText_, left.c_str());
+    SetStaticTextIfChanged(statusText_, left.c_str());
     std::wstring state;
     if (!hasRequiredRights_) state = L"Gesperrt";
     else if (eventLogUnavailable_) state = L"Eventlog nicht erreichbar · " + FormatWin32ErrorGerman(collectorError_);
     else if (evaluationRunning_) state = (collectorState_ == CollectorState::ReadingHistory ? L"Historie wird gelesen" : L"Live");
     else state = L"Auswertung gestoppt";
-    state += L" · RAM " + std::to_wstring(GetCurrentProcessRamMB()) + L" MB";
-    ::SetWindowTextW(statusState_, state.c_str());
+    state += L" · RAM " + std::to_wstring(GetCurrentProcessRamMB()) + L" MB · V1.1";
+    SetStaticTextIfChanged(statusState_, state.c_str());
 }
 
 std::wstring MainWindow::GetNoDataHint(const FolderItem& f) const {
@@ -903,7 +987,7 @@ std::wstring MainWindow::GetNoDataHint(const FolderItem& f) const {
 }
 
 void MainWindow::ShowToast(const std::wstring& text) {
-    toastMessage_ = text; ::SetWindowTextW(toastText_, text.c_str()); ::ShowWindow(toastText_, SW_SHOW);
+    toastMessage_ = text; SetStaticTextIfChanged(toastText_, text.c_str()); ::ShowWindow(toastText_, SW_SHOW);
     toastExpires_ = ::GetTickCount() + 3000;
 }
 
@@ -1024,7 +1108,7 @@ void MainWindow::StartSaclWorker(bool enable, bool skipLargeCheck) {
     task->owner = this; task->folderId = f->id; task->path = f->path; task->enable = enable;
     task->checkLarge = enable && !skipLargeCheck; task->success = false; task->large = false; task->error = 0;
     busySacl_ = true; pendingLargeConfirm_ = false; RefreshSelectedFolderStatus();
-    ::SetWindowTextW(statusText_, enable ? L"Ordner-SACL wird gesetzt …" : L"Ordner-SACL wird entfernt …");
+    SetStaticTextIfChanged(statusText_, enable ? L"Ordner-SACL wird gesetzt …" : L"Ordner-SACL wird entfernt …");
     uintptr_t th = _beginthreadex(nullptr, 0, &MainWindow::SaclWorkerProc, task, 0, nullptr);
     if (!th) { delete task; busySacl_ = false; ShowError(L"Hintergrundvorgang starten", ERROR_NOT_ENOUGH_MEMORY); return; }
     saclWorkerThread_ = reinterpret_cast<HANDLE>(th);
